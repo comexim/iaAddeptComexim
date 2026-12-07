@@ -773,7 +773,10 @@ class ContractBatchFlow:
                     data["stage"] = "collect_hedge"
                     data["missing"] = [identity(item), field]
                     self.save(data)
-                    return HedgeTools.question_for(field, contract=identity(item))
+                    question = HedgeTools.question_for(field, contract=identity(item))
+                    if field in {"corret", "account"} and len(data["movimentos"]) > 1:
+                        question += "\n\nPara usar a mesma corretora em todos os contratos selecionados, responda, por exemplo, Adm13 para todos os contratos."
+                    return question
         data.pop("missing", None)
         data["stage"] = "confirm_hedge"
         # Antes do primeiro envio, a base do Hedge reflete a proposta atual.
@@ -824,7 +827,22 @@ class ContractBatchFlow:
         updates, common = [], {}
         if data.get("stage") == "collect_hedge" and data.get("missing") and not excluded:
             ref, field = data["missing"]
-            if field not in {"corret", "account", "lotes"}:
+            group_broker = re.fullmatch(
+                r"(?:corretora\s+)?([a-z0-9]+(?:\s+[a-z0-9]+)?)\s+para\s+todos(?:\s+os\s+contratos)?",
+                normalized(message),
+            ) if field in {"corret", "account"} else None
+            if group_broker:
+                choice = group_broker[1]
+                broker = HedgeTools.ACCOUNTS.get(choice.replace(" ", ""))
+                if broker:
+                    common = {"corret": broker[0]}
+                elif re.fullmatch(r"(?:opcao\s+)?[0-9]{1,2}", choice):
+                    values = HedgeTools("parser").remember_from_text({}, choice, expected=field)
+                    if "corret" in values:
+                        common = {"corret": values["corret"]}
+                if not common:
+                    return "Corretora não reconhecida. " + HedgeTools.question_for(field, contract=ref)
+            elif field not in {"corret", "account", "lotes"}:
                 # Somente coleta inicial de campos obrigatórios ainda desconhecidos.
                 helper = HedgeTools("parser")
                 values = {}

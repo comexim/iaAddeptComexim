@@ -449,6 +449,33 @@ class BatchFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("corret", helper.remember_from_text({}, "4", expected="lotes"))
         self.assertEqual(helper.remember_from_text({}, "opção 4", expected="corret")["corret"], "A14")
 
+    async def test_group_broker_applies_to_selected_contracts_before_confirmation(self):
+        await self.fixed()
+        question = await self.flow.handle("374/26D e 375/26")
+        self.assertIn("Adm13 para todos os contratos", question)
+        self.assertIn("Contrato 375/26", await self.flow.handle("10"))
+        self.assertIn("Corretora não reconhecida", await self.flow.handle("11 para todos"))
+        summary = await self.flow.handle("Adm13 para todos os contratos")
+        self.assertEqual(summary.count("- Corretora: A13"), 2)
+        self.assertIn("Confirma o envio destes movimentos?", summary)
+        self.assertEqual(self.flow.load()["stage"], "confirm_hedge")
+        self.hedge_send.assert_not_called()
+
+        self.hedge_send.return_value = hedge_result(("374/26D", "375/26"))
+        await self.flow.handle("Sim")
+        moves = self.hedge_send.await_args.args[0]["movimentos"]
+        self.assertEqual([(move["ctrex"], move["corret"], move["account"]) for move in moves], [
+            ("374/26D", "A13", "A13"), ("375/26", "A13", "A13"),
+        ])
+
+    async def test_numbered_broker_option_can_apply_to_group(self):
+        await self.fixed()
+        await self.flow.handle("todos")
+        summary = await self.flow.handle("10 para todos")
+        self.assertEqual(summary.count("- Corretora: ICE"), 3)
+        self.assertIn("Confirma o envio destes movimentos?", summary)
+        self.hedge_send.assert_not_called()
+
     def test_unit_and_reason_formatting_without_mutating_source(self):
         for code, label in (("C", "CTS/LB"), ("K", "KG"), ("5", "50 KG"), ("6", "59 KG"), ("T", "TON")):
             self.assertEqual(self.flow.display_value(110.1, {"tipoValor": code}), f"110,1 {label}")
