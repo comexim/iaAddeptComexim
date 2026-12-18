@@ -679,7 +679,14 @@ class AgentOrchestrator:
         hedge = HedgeTools(self.session_id or "default")
         data = hedge.load()
         if not data:
-            return None
+            from app.agents.standalone_hedge import StandaloneHedge
+
+            output = await StandaloneHedge(self.session_id or "default").handle(
+                message, has_permission=self.user.has_permission("Fixacao"),
+            )
+            if output is not None:
+                self.last_response_is_contract_batch = True
+            return output
 
         normalized = _normalize_query_text(message).strip().rstrip(".! ")
         yes = normalized in {"sim", "s", "ok", "confirmo", "sim, confirmo", "sim confirmo", "pode enviar"}
