@@ -23,6 +23,7 @@ QUANTITY = rf"(?:[0-9]+|{'|'.join(QUANTITIES)})"
 SIDE = r"compras?|vendas?"
 LEVEL = r"[0-9]+(?:[.,][0-9]+)?"
 OPERATIONS = {"venda": "Fix.Venda", "compra": "Fix.Compra", "switch": "Switch"}
+SIDE_CODES = {"compra": "C", "venda": "V"}
 OPTIONS = dict(zip(("1", "2", "3"), OPERATIONS))
 OPERATION_NAME = re.compile(r"\b(?:fix\.?\s*(venda|compra)|(switch))\b")
 UNCERTAIN = "O envio está sem resultado conclusivo. Confira o lançamento no Protheus antes de tentar novamente."
@@ -53,8 +54,13 @@ class StandaloneHedge(HedgeTools):
         return self.ACCOUNTS.get("btgpactual" if key == "btg" else key)
 
     def collect(self, data, text, expected):
+        short_operation = None
+        if expected == "operation":
+            short_operation = re.fullmatch(
+                r"(?:(?:operacao\s*[:=]?\s*)?(?:de\s+)?)(compra|venda)", text
+            )
         # Fix.Compra e Fix.Venda especificam a operação, não o tipo compra/venda.
-        side_text = OPERATION_NAME.sub(" ", text)
+        side_text = "" if short_operation else OPERATION_NAME.sub(" ", text)
         sides = {match.rstrip("s") for match in re.findall(rf"\b(?:{SIDE})\b", side_text)}
         if len(sides) == 1:
             data["side"] = sides.pop()
@@ -62,6 +68,8 @@ class StandaloneHedge(HedgeTools):
             data.pop("side", None)
 
         operations = {fixation or switch for fixation, switch in OPERATION_NAME.findall(text)}
+        if short_operation:
+            operations.add(short_operation[1])
         option = re.fullmatch(r"(?:opcao\s*)?([123])", text) if expected == "operation" else None
         if option:
             operations.add(OPTIONS[option[1]])
@@ -156,7 +164,7 @@ class StandaloneHedge(HedgeTools):
         if not code:
             return f"O código Z03 para {OPERATIONS[data['operation']]} precisa ser configurado para enviar esta operação."
         movement = {
-            "tipo": "C", "mesfix": data["mesfix"], "anofix": data["anofix"],
+            "tipo": SIDE_CODES[data["side"]], "mesfix": data["mesfix"], "anofix": data["anofix"],
             "lotes": data["lotes"], "valor": float(data["valor"]), "operac": code,
             "account": data["corret"], "lancaa": data.get("lancaa", "Nao"),
         }
@@ -210,12 +218,12 @@ class StandaloneHedge(HedgeTools):
                 return "Hedge sem contrato cancelado."
             return "O Hedge mudou enquanto a mensagem era processada. Confira a última resposta."
         if (stage == "confirm" and text in YES
-                and previous.get("side") in {"compra", "venda"}
+                and previous.get("side") in SIDE_CODES
                 and previous.get("operation") in OPERATIONS):
             return await self.send_confirmed(previous)
         data = {"lancaa": "Nao"} if starting else dict(previous)
         data.setdefault("lancaa", "Nao")
-        if data.get("side") not in {"compra", "venda"}:
+        if data.get("side") not in SIDE_CODES:
             # Propostas antigas podiam guardar Switch no campo que agora é só compra/venda.
             data.pop("side", None)
         expected = data.get("expected")

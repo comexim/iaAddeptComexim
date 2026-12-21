@@ -45,7 +45,7 @@ class StandaloneHedgeTest(unittest.IsolatedAsyncioTestCase):
         self.data["ndf"] = True  # Proposta persistida pela versão anterior.
         self.assertIn("registrado", await self.handle("sim"))
         self.send.assert_awaited_once_with({"movimentos": [{
-            "tipo": "C", "operac": "FV", "mesfix": "MAR", "anofix": "2027",
+            "tipo": "V", "operac": "FV", "mesfix": "MAR", "anofix": "2027",
             "lotes": 2, "valor": 215.5, "account": "ICE", "lancaa": "Sim",
         }]})
 
@@ -74,7 +74,8 @@ class StandaloneHedgeTest(unittest.IsolatedAsyncioTestCase):
             api_settings.cmx_standalone_hedge_buy_code = ""
             api_settings.cmx_standalone_hedge_switch_code = "COD_TESTE"
             self.assertIn("registrado", await self.handle("sim"))
-        self.assertEqual(self.send.await_args.args[0]["movimentos"][0]["operac"], "COD_TESTE")
+        movement = self.send.await_args.args[0]["movimentos"][0]
+        self.assertEqual((movement["tipo"], movement["operac"]), ("C", "COD_TESTE"))
 
     async def test_indeterminate_response_blocks_resend(self):
         await self.handle("Lança Hedge de duas vendas na BTG, nível 215, março de 2027")
@@ -94,3 +95,17 @@ class StandaloneHedgeTest(unittest.IsolatedAsyncioTestCase):
         summary = await self.handle("Fix.Compra")
         self.assertIn("Tipo: Compra", summary)
         self.assertIn("Operação: Fix.Compra", summary)
+
+    async def test_short_operation_reply_and_next_number_follow_the_current_question(self):
+        question = await self.handle("Lance um hedge de compra na NDF")
+        self.assertIn("2 - Fix.Compra", question)
+        self.assertNotIn("operation", self.data)
+        self.assertIn("Quantos lotes", await self.handle("compra"))
+        self.assertEqual(self.data["operation"], "compra")
+        self.assertIn("nível", await self.handle("2"))
+        self.assertEqual((self.data["lotes"], self.data["side"]), (2, "compra"))
+
+        await self.handle("Lance um hedge de compra na NDF")
+        self.assertIn("Quantos lotes", await self.handle("operação de venda"))
+        self.assertEqual((self.data["side"], self.data["operation"]), ("compra", "venda"))
+        self.send.assert_not_called()
