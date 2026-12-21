@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 import unittest
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 # Reusa as dependências simuladas dos testes de Hedge com contrato.
 import test_contract_batch_flow  # noqa: F401
@@ -14,8 +14,17 @@ class StandaloneHedgeTest(unittest.IsolatedAsyncioTestCase):
         self.flow = StandaloneHedge("teste")
         self.data = {}
         self.flow.load = Mock(side_effect=lambda: deepcopy(self.data))
-        self.flow.save = Mock(side_effect=lambda value: self.data.update(deepcopy(value)))
-        self.flow.clear = Mock(side_effect=self.data.clear)
+        self.flow.transition = Mock(side_effect=self.transition)
+        send_patch = patch("app.agents.standalone_hedge.fixacao_api_client.cadastrar_hedge", new_callable=AsyncMock)
+        self.send = send_patch.start()
+        self.addCleanup(send_patch.stop)
+        self.send.return_value = {"movimentosRegistrados": [{}], "movimentosNaoRegistrados": []}
+
+    def transition(self, previous, updated, **_):
+        if self.data != previous:
+            return False
+        self.data = deepcopy(updated or {})
+        return True
 
     async def handle(self, message):
         return await self.flow.handle(message, has_permission=True)
@@ -23,13 +32,20 @@ class StandaloneHedgeTest(unittest.IsolatedAsyncioTestCase):
     async def test_btg_sale_collects_level_ndf_and_expiry(self):
         self.assertIn("nível", await self.handle("Aron, lança um hedge de duas vendas na BTG."))
         self.assertIn("NDF", await self.handle("215,50"))
-        self.assertIn("mês", await self.handle("sim"))
+        self.assertIn("mês", await self.handle("não"))
         self.assertIn("ano", await self.handle("março"))
         summary = await self.handle("2027")
-        for line in ("BTGPactual", "Operação: Venda", "Lotes: 2", "Nível: 215,50",
-                     "NDF: Sim", "MAR/2027", "Confirma"):
+        for line in ("BTGPactual", "Operação: Fix.Venda", "Lotes: 2", "Nível: 215,50",
+                     "NDF: Não", "Lançamento AA: Não", "MAR/2027", "Confirma"):
             self.assertIn(line, summary)
-        self.assertIn("configuração da integração", await self.handle("sim"))
+        self.send.assert_not_called()
+        self.assertIn("Lançamento AA: Sim", await self.handle("AA para sim"))
+        self.send.assert_not_called()
+        self.assertIn("registrado", await self.handle("sim"))
+        self.send.assert_awaited_once_with({"movimentos": [{
+            "tipo": "C", "operac": "FV", "mesfix": "MAR", "anofix": "2027",
+            "lotes": 2, "valor": 215.5, "corret": "ICE", "account": "ICE", "lancaa": "Sim",
+        }]})
 
     async def test_unknown_broker_is_requested_and_buy_is_kept(self):
         question = await self.handle("Lançar hedge de 3 compras na Desconhecida")
@@ -44,4 +60,21 @@ class StandaloneHedgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("não tem permissão", await self.flow.handle(
             "Lança um hedge sem contrato", has_permission=False,
         ))
-        self.flow.save.assert_not_called()
+        self.flow.transition.assert_not_called()
+
+    async def test_operation_number_and_confirmation_with_configured_code(self):
+        question = await self.handle("Lança Hedge de 2 lotes na BTG, nível 215, março de 2027, sem NDF")
+        self.assertIn("1 - Fix.Venda\n2 - Fix.Compra\n3 - Switch", question)
+        self.assertIn("Operação: Switch", await self.handle("3"))
+        with patch("app.agents.standalone_hedge.settings") as api_settings:
+            api_settings.cmx_standalone_hedge_buy_code = ""
+            api_settings.cmx_standalone_hedge_switch_code = "COD_TESTE"
+            self.assertIn("registrado", await self.handle("sim"))
+        self.assertEqual(self.send.await_args.args[0]["movimentos"][0]["operac"], "COD_TESTE")
+
+    async def test_indeterminate_response_blocks_resend(self):
+        await self.handle("Lança Hedge de duas vendas na BTG, nível 215, março de 2027, sem NDF")
+        self.send.return_value = {"status_code": 200}
+        self.assertIn("sem resultado conclusivo", await self.handle("sim"))
+        self.assertIn("sem resultado conclusivo", await self.handle("sim"))
+        self.send.assert_awaited_once()

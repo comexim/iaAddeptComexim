@@ -1,11 +1,18 @@
-"""Coleta e confirmação de operações de Hedge sem contrato."""
+"""Coleta, confirmação e envio de Hedge sem vínculo com contrato."""
 
+import asyncio
+import json
+import logging
+import math
 import re
 from decimal import Decimal, InvalidOperation
 
 from app.agents.hedge_tools import HedgeTools
+from app.core.config import settings
+from app.core.fixacao_api_client import OperationNotSent, OperationRejected, fixacao_api_client
 
 
+logger = logging.getLogger(__name__)
 YES = {"sim", "s", "confirmo", "sim confirmo", "sim, confirmo", "pode enviar"}
 NO = {"nao", "n"}
 QUANTITIES = {
@@ -15,6 +22,9 @@ QUANTITIES = {
 QUANTITY = rf"(?:[0-9]+|{'|'.join(QUANTITIES)})"
 SIDE = r"compras?|vendas?"
 LEVEL = r"[0-9]+(?:[.,][0-9]+)?"
+OPERATIONS = {"venda": "Fix.Venda", "compra": "Fix.Compra", "switch": "Switch"}
+OPTIONS = dict(zip(("1", "2", "3"), OPERATIONS))
+UNCERTAIN = "O envio está sem resultado conclusivo. Confira o lançamento no Protheus antes de tentar novamente."
 
 
 class StandaloneHedge(HedgeTools):
@@ -42,8 +52,10 @@ class StandaloneHedge(HedgeTools):
         return self.ACCOUNTS.get("btgpactual" if key == "btg" else key)
 
     def collect(self, data, text, expected):
-        sides = {"compra" if match.startswith("compra") else "venda"
-                 for match in re.findall(rf"\b(?:{SIDE})\b", text)}
+        sides = {match.rstrip("s") for match in re.findall(rf"\b(?:{SIDE}|switch)\b", text)}
+        option = re.fullmatch(r"(?:opcao\s*)?([123])", text) if expected == "side" else None
+        if option:
+            sides.add(OPTIONS[option[1]])
         if len(sides) == 1:
             data["side"] = sides.pop()
         elif len(sides) > 1:
@@ -69,12 +81,12 @@ class StandaloneHedge(HedgeTools):
             elif broker_text:
                 data.pop("corret", None)
 
-        level = re.search(rf"\b(?:nivel|valor|preco)\s*(?:(?:de|para)\s+|[:=]\s*)?({LEVEL})(?![\w.,])", text)
+        level = re.search(rf"\b(?:nivel|valor|preco)\s*(?:(?:de|para)\s+|[:=]\s*)?({LEVEL})(?!\w|[.,][0-9])", text)
         level_text = level[1] if level else text if expected == "valor" and re.fullmatch(LEVEL, text) else None
         if level_text:
             try:
                 value = Decimal(level_text.replace(",", "."))
-                if value > 0:
+                if value > 0 and math.isfinite(float(value)) and float(value) > 0:
                     data["valor"] = str(value)
             except InvalidOperation:
                 pass
@@ -84,6 +96,11 @@ class StandaloneHedge(HedgeTools):
             data["ndf"] = (ndf[1] or ndf[2]) in {"com", "sim"}
         elif expected == "ndf" and text in YES | NO:
             data["ndf"] = text in YES
+
+        if data.get("stage") == "confirm":
+            aa = re.search(r"\b(?:(com|sem)\s+aa|(?:lancaa|aa)\s*(?:(?:para|como)\s+|[:=]\s*)?(sim|nao))\b", text)
+            if aa:
+                data["lancaa"] = "Sim" if (aa[1] or aa[2]) in {"com", "sim"} else "Nao"
 
         # A operação avulsa não herda vencimento de um contrato.
         months = "|".join(self.MONTHS)
@@ -98,7 +115,8 @@ class StandaloneHedge(HedgeTools):
     def next_question(self, data):
         questions = (
             ("corret", "Informe uma corretora válida.\n" + self.question_for("corret")),
-            ("side", "A operação é de compra ou de venda?"),
+            ("side", "Qual é o tipo de operação? Responda com o nome ou número.\n"
+                     "1 - Fix.Venda\n2 - Fix.Compra\n3 - Switch"),
             ("lotes", self.question_for("lotes")),
             ("valor", "Qual é o nível da operação?"),
             ("ndf", "A operação precisa de NDF? Responda sim ou não."),
@@ -107,42 +125,112 @@ class StandaloneHedge(HedgeTools):
         )
         return next(((field, question) for field, question in questions if field not in data), (None, None))
 
+    def transition(self, previous, updated, *, ttl=3600):
+        """Só grava se outro processamento não tiver alterado a sessão."""
+        return self._redis().eval(
+            """
+            local current = redis.call('GET', KEYS[1]) or ''
+            if current ~= ARGV[1] then return 0 end
+            if ARGV[2] == '' then
+                redis.call('DEL', KEYS[1])
+            else
+                redis.call('SETEX', KEYS[1], ARGV[3], ARGV[2])
+            end
+            return 1
+            """,
+            1, self.key,
+            json.dumps(previous, ensure_ascii=False) if previous else "",
+            json.dumps(updated, ensure_ascii=False) if updated else "",
+            ttl,
+        )
+
+    async def send_confirmed(self, data):
+        code = {
+            "venda": "FV",
+            "compra": getattr(settings, "cmx_standalone_hedge_buy_code", ""),
+            "switch": getattr(settings, "cmx_standalone_hedge_switch_code", ""),
+        }[data["side"]].strip()
+        if not code:
+            return f"O código Z03 para {OPERATIONS[data['side']]} precisa ser configurado para enviar esta operação."
+        if data["ndf"]:
+            return "O envio com NDF depende da definição desse campo na Z03. Revise os dados ou aguarde a configuração."
+
+        movement = {
+            "tipo": "C", "operac": code, "mesfix": data["mesfix"], "anofix": data["anofix"],
+            "lotes": data["lotes"], "valor": float(data["valor"]), "corret": data["corret"],
+            "account": data["corret"], "lancaa": data.get("lancaa", "Nao"),
+        }
+        sending = {**data, "stage": "sending"}
+        if not self.transition(data, sending, ttl=86400):
+            return "A proposta mudou ou já está sendo processada. Confira a última resposta do Hedge."
+        try:
+            result = await asyncio.wait_for(fixacao_api_client.cadastrar_hedge({"movimentos": [movement]}), timeout=60)
+        except (OperationNotSent, OperationRejected) as exc:
+            self.transition(sending, data)
+            return f"{exc}\nRevise o resumo ou confirme novamente para tentar outro envio."
+        except asyncio.CancelledError:
+            self.transition(sending, {**sending, "stage": "uncertain"}, ttl=86400)
+            raise
+        except Exception:
+            logger.exception("Falha sem resultado conclusivo no Hedge sem contrato")
+            self.transition(sending, {**sending, "stage": "uncertain"}, ttl=86400)
+            return UNCERTAIN
+
+        if isinstance(result, dict):
+            registered = result.get("movimentosRegistrados")
+            rejected = result.get("movimentosNaoRegistrados")
+            if isinstance(registered, list) and isinstance(rejected, list):
+                if len(registered) == 1 and not rejected:
+                    self.transition(sending, None)
+                    return "Hedge sem contrato registrado no Protheus."
+                if not registered and len(rejected) == 1 and isinstance(rejected[0], dict):
+                    self.transition(sending, data)
+                    reasons = rejected[0].get("motivos") or rejected[0].get("motivo")
+                    if isinstance(reasons, list):
+                        reasons = "; ".join(map(str, reasons))
+                    return f"Hedge sem contrato recusado. {reasons or 'Revise os dados antes de tentar novamente.'}"
+        self.transition(sending, {**sending, "stage": "uncertain"}, ttl=86400)
+        return UNCERTAIN
+
     async def handle(self, message, *, has_permission):
         text = self.normalize(message).rstrip(".!?")
         starting = self.is_request(text)
-        data = self.load()
-        if not data and not starting:
+        previous = self.load()
+        if not previous and not starting:
             return None
         if not has_permission:
             return "Você não tem permissão para lançar Hedge."
-        if text in {"sair", "cancelar"}:
-            self.clear()
-            return "Hedge sem contrato cancelado."
-        if data.get("stage") == "confirm" and not starting:
-            if text in YES:
-                return ("Confirmação recebida. O envio de Hedge sem contrato ainda depende "
-                        "da configuração da integração com o Protheus.")
-            if text in NO:
-                self.clear()
+        stage = previous.get("stage")
+        if stage == "sending":
+            return "O Hedge está sendo enviado. Aguarde o resultado do Protheus."
+        if stage == "uncertain":
+            return UNCERTAIN
+        if text in {"sair", "cancelar"} or (stage == "confirm" and text in NO):
+            if self.transition(previous, None):
                 return "Hedge sem contrato cancelado."
-        if starting:
-            data = {}
+            return "O Hedge mudou enquanto a mensagem era processada. Confira a última resposta."
+        if stage == "confirm" and text in YES:
+            return await self.send_confirmed(previous)
+        data = {"lancaa": "Nao"} if starting else dict(previous)
+        data.setdefault("lancaa", "Nao")
         expected = data.get("expected")
         self.collect(data, text, expected)
         field, question = self.next_question(data)
         data["expected"] = field
         data["stage"] = "collect" if field else "confirm"
-        self.save(data)
+        if not self.transition(previous, data):
+            return "O Hedge mudou enquanto a mensagem era processada. Confira a última resposta."
         if question:
             return question
         ndf = "Sim" if data["ndf"] else "Não"
         return (
             "Resumo do Hedge sem contrato\n"
             f"• Corretora: {data['corretDescricao']}\n"
-            f"• Operação: {data['side'].capitalize()}\n"
+            f"• Operação: {OPERATIONS[data['side']]}\n"
             f"• Lotes: {data['lotes']}\n"
             f"• Nível: {data['valor'].replace('.', ',')}\n"
             f"• NDF: {ndf}\n"
+            f"• Lançamento AA: {'Sim' if data['lancaa'] == 'Sim' else 'Não'}\n"
             f"• Vencimento: {data['mesfix']}/{data['anofix']}\n\n"
-            "Confirma os dados? Responda sim ou não."
+            "Confirma o envio? Responda sim, não ou informe uma correção, como AA para Sim."
         )
