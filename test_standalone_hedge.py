@@ -30,12 +30,13 @@ class StandaloneHedgeTest(unittest.IsolatedAsyncioTestCase):
         return await self.flow.handle(message, has_permission=True)
 
     async def test_btg_sale_collects_level_and_expiry(self):
-        self.assertIn("nível", await self.handle("Aron, lança um hedge de duas vendas na BTG."))
+        self.assertIn("1 - Fix.Venda", await self.handle("Aron, lança um hedge de duas vendas na BTG."))
+        self.assertIn("nível", await self.handle("1"))
         self.assertIn("mês", await self.handle("215,50"))
         self.assertIn("ano", await self.handle("março"))
         summary = await self.handle("2027")
         for line in ("Resumo do Hedge:", "Lançamento sem contrato:", "Corretora: BTGPactual",
-                     "Operação: Fix.Venda", "Lotes: 2", "Nível: 215,50", "Lanc. AA: Não",
+                     "Tipo: Venda", "Operação: Fix.Venda", "Lotes: 2", "Nível: 215,50", "Lanc. AA: Não",
                      "Mes Fix: MAR", "Ano Fix: 2027", "Confirma"):
             self.assertIn(line, summary)
         self.send.assert_not_called()
@@ -52,7 +53,7 @@ class StandaloneHedgeTest(unittest.IsolatedAsyncioTestCase):
         question = await self.handle("Lançar hedge de 3 compras na Desconhecida")
         self.assertIn("corretora válida", question)
         self.assertIn("corretora válida", await self.handle("BTG errado"))
-        self.assertIn("nível", await self.handle("BTG Pactual"))
+        self.assertIn("2 - Fix.Compra", await self.handle("BTG Pactual"))
         self.assertEqual(self.data["side"], "compra")
         self.assertEqual(self.data["lotes"], 3)
 
@@ -64,9 +65,11 @@ class StandaloneHedgeTest(unittest.IsolatedAsyncioTestCase):
         self.flow.transition.assert_not_called()
 
     async def test_operation_number_and_confirmation_with_configured_code(self):
-        question = await self.handle("Lança Hedge de 2 lotes na BTG, nível 215, março de 2027")
+        question = await self.handle("Lança Hedge de 2 compras na BTG, nível 215, março de 2027")
         self.assertIn("1 - Fix.Venda\n2 - Fix.Compra\n3 - Switch", question)
-        self.assertIn("Operação: Switch", await self.handle("3"))
+        summary = await self.handle("3")
+        self.assertIn("Tipo: Compra", summary)
+        self.assertIn("Operação: Switch", summary)
         with patch("app.agents.standalone_hedge.settings") as api_settings:
             api_settings.cmx_standalone_hedge_buy_code = ""
             api_settings.cmx_standalone_hedge_switch_code = "COD_TESTE"
@@ -75,7 +78,19 @@ class StandaloneHedgeTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_indeterminate_response_blocks_resend(self):
         await self.handle("Lança Hedge de duas vendas na BTG, nível 215, março de 2027")
+        await self.handle("Fix.Venda")
         self.send.return_value = {"status_code": 200}
         self.assertIn("sem resultado conclusivo", await self.handle("sim"))
         self.assertIn("sem resultado conclusivo", await self.handle("sim"))
         self.send.assert_awaited_once()
+
+    async def test_legacy_summary_requires_explicit_operation_before_sending(self):
+        self.data = {
+            "stage": "confirm", "side": "compra", "corret": "NDF", "corretDescricao": "NDF",
+            "lotes": 1, "valor": "111.11", "mesfix": "DEZ", "anofix": "2026",
+        }
+        self.assertIn("2 - Fix.Compra", await self.handle("sim"))
+        self.send.assert_not_called()
+        summary = await self.handle("Fix.Compra")
+        self.assertIn("Tipo: Compra", summary)
+        self.assertIn("Operação: Fix.Compra", summary)

@@ -24,6 +24,7 @@ SIDE = r"compras?|vendas?"
 LEVEL = r"[0-9]+(?:[.,][0-9]+)?"
 OPERATIONS = {"venda": "Fix.Venda", "compra": "Fix.Compra", "switch": "Switch"}
 OPTIONS = dict(zip(("1", "2", "3"), OPERATIONS))
+OPERATION_NAME = re.compile(r"\b(?:fix\.?\s*(venda|compra)|(switch))\b")
 UNCERTAIN = "O envio está sem resultado conclusivo. Confira o lançamento no Protheus antes de tentar novamente."
 
 
@@ -52,14 +53,22 @@ class StandaloneHedge(HedgeTools):
         return self.ACCOUNTS.get("btgpactual" if key == "btg" else key)
 
     def collect(self, data, text, expected):
-        sides = {match.rstrip("s") for match in re.findall(rf"\b(?:{SIDE}|switch)\b", text)}
-        option = re.fullmatch(r"(?:opcao\s*)?([123])", text) if expected == "side" else None
-        if option:
-            sides.add(OPTIONS[option[1]])
+        # Fix.Compra e Fix.Venda especificam a operação, não o tipo compra/venda.
+        side_text = OPERATION_NAME.sub(" ", text)
+        sides = {match.rstrip("s") for match in re.findall(rf"\b(?:{SIDE})\b", side_text)}
         if len(sides) == 1:
             data["side"] = sides.pop()
         elif len(sides) > 1:
             data.pop("side", None)
+
+        operations = {fixation or switch for fixation, switch in OPERATION_NAME.findall(text)}
+        option = re.fullmatch(r"(?:opcao\s*)?([123])", text) if expected == "operation" else None
+        if option:
+            operations.add(OPTIONS[option[1]])
+        if len(operations) == 1:
+            data["operation"] = operations.pop()
+        elif len(operations) > 1:
+            data.pop("operation", None)
 
         count = re.search(
             rf"(?<![\w.,+-])({QUANTITY})\s+(?:lotes?|{SIDE})\b|\blotes?\s*[:=]?\s*({QUANTITY})\b(?![.,][0-9])",
@@ -109,7 +118,8 @@ class StandaloneHedge(HedgeTools):
     def next_question(self, data):
         questions = (
             ("corret", "Informe uma corretora válida.\n" + self.question_for("corret")),
-            ("side", "Qual é o tipo de operação? Responda com o nome ou número.\n"
+            ("side", "Qual é o tipo do Hedge? Responda Compra ou Venda."),
+            ("operation", "Qual é a operação? Responda com o nome ou número.\n"
                      "1 - Fix.Venda\n2 - Fix.Compra\n3 - Switch"),
             ("lotes", self.question_for("lotes")),
             ("valor", "Qual é o nível da operação?"),
@@ -142,9 +152,9 @@ class StandaloneHedge(HedgeTools):
             "venda": "FV",
             "compra": getattr(settings, "cmx_standalone_hedge_buy_code", ""),
             "switch": getattr(settings, "cmx_standalone_hedge_switch_code", ""),
-        }[data["side"]].strip()
+        }[data["operation"]].strip()
         if not code:
-            return f"O código Z03 para {OPERATIONS[data['side']]} precisa ser configurado para enviar esta operação."
+            return f"O código Z03 para {OPERATIONS[data['operation']]} precisa ser configurado para enviar esta operação."
         movement = {
             "tipo": "C", "mesfix": data["mesfix"], "anofix": data["anofix"],
             "lotes": data["lotes"], "valor": float(data["valor"]), "operac": code,
@@ -199,10 +209,15 @@ class StandaloneHedge(HedgeTools):
             if self.transition(previous, None):
                 return "Hedge sem contrato cancelado."
             return "O Hedge mudou enquanto a mensagem era processada. Confira a última resposta."
-        if stage == "confirm" and text in YES:
+        if (stage == "confirm" and text in YES
+                and previous.get("side") in {"compra", "venda"}
+                and previous.get("operation") in OPERATIONS):
             return await self.send_confirmed(previous)
         data = {"lancaa": "Nao"} if starting else dict(previous)
         data.setdefault("lancaa", "Nao")
+        if data.get("side") not in {"compra", "venda"}:
+            # Propostas antigas podiam guardar Switch no campo que agora é só compra/venda.
+            data.pop("side", None)
         expected = data.get("expected")
         self.collect(data, text, expected)
         field, question = self.next_question(data)
@@ -215,12 +230,13 @@ class StandaloneHedge(HedgeTools):
         return (
             "Resumo do Hedge:\n\n"
             "Lançamento sem contrato:\n"
+            f"- Tipo: {data['side'].capitalize()}\n"
             f"- Mes Fix: {data['mesfix']}\n"
             f"- Ano Fix: {data['anofix']}\n"
             f"- Lotes: {data['lotes']}\n"
             f"- Nível: {data['valor'].replace('.', ',')}\n"
             f"- Corretora: {data['corretDescricao']}\n"
-            f"- Operação: {OPERATIONS[data['side']]}\n"
+            f"- Operação: {OPERATIONS[data['operation']]}\n"
             f"- Lanc. AA: {'Sim' if data['lancaa'] == 'Sim' else 'Não'}\n"
             "-----------------------------------------\n"
             "Confirma o envio deste movimento? Responda sim, não ou informe uma correção, como AA para Sim."
