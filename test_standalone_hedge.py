@@ -29,22 +29,23 @@ class StandaloneHedgeTest(unittest.IsolatedAsyncioTestCase):
     async def handle(self, message):
         return await self.flow.handle(message, has_permission=True)
 
-    async def test_btg_sale_collects_level_ndf_and_expiry(self):
+    async def test_btg_sale_collects_level_and_expiry(self):
         self.assertIn("nível", await self.handle("Aron, lança um hedge de duas vendas na BTG."))
-        self.assertIn("NDF", await self.handle("215,50"))
-        self.assertIn("mês", await self.handle("não"))
+        self.assertIn("mês", await self.handle("215,50"))
         self.assertIn("ano", await self.handle("março"))
         summary = await self.handle("2027")
-        for line in ("BTGPactual", "Operação: Fix.Venda", "Lotes: 2", "Nível: 215,50",
-                     "NDF: Não", "Lançamento AA: Não", "MAR/2027", "Confirma"):
+        for line in ("Resumo do Hedge:", "Lançamento sem contrato:", "Corretora: BTGPactual",
+                     "Operação: Fix.Venda", "Lotes: 2", "Nível: 215,50", "Lanc. AA: Não",
+                     "Mes Fix: MAR", "Ano Fix: 2027", "Confirma"):
             self.assertIn(line, summary)
         self.send.assert_not_called()
-        self.assertIn("Lançamento AA: Sim", await self.handle("AA para sim"))
+        self.assertIn("Lanc. AA: Sim", await self.handle("AA para sim"))
         self.send.assert_not_called()
+        self.data["ndf"] = True  # Proposta persistida pela versão anterior.
         self.assertIn("registrado", await self.handle("sim"))
         self.send.assert_awaited_once_with({"movimentos": [{
             "tipo": "C", "operac": "FV", "mesfix": "MAR", "anofix": "2027",
-            "lotes": 2, "valor": 215.5, "corret": "ICE", "account": "ICE", "lancaa": "Sim",
+            "lotes": 2, "valor": 215.5, "account": "ICE", "lancaa": "Sim",
         }]})
 
     async def test_unknown_broker_is_requested_and_buy_is_kept(self):
@@ -63,7 +64,7 @@ class StandaloneHedgeTest(unittest.IsolatedAsyncioTestCase):
         self.flow.transition.assert_not_called()
 
     async def test_operation_number_and_confirmation_with_configured_code(self):
-        question = await self.handle("Lança Hedge de 2 lotes na BTG, nível 215, março de 2027, sem NDF")
+        question = await self.handle("Lança Hedge de 2 lotes na BTG, nível 215, março de 2027")
         self.assertIn("1 - Fix.Venda\n2 - Fix.Compra\n3 - Switch", question)
         self.assertIn("Operação: Switch", await self.handle("3"))
         with patch("app.agents.standalone_hedge.settings") as api_settings:
@@ -73,7 +74,7 @@ class StandaloneHedgeTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.send.await_args.args[0]["movimentos"][0]["operac"], "COD_TESTE")
 
     async def test_indeterminate_response_blocks_resend(self):
-        await self.handle("Lança Hedge de duas vendas na BTG, nível 215, março de 2027, sem NDF")
+        await self.handle("Lança Hedge de duas vendas na BTG, nível 215, março de 2027")
         self.send.return_value = {"status_code": 200}
         self.assertIn("sem resultado conclusivo", await self.handle("sim"))
         self.assertIn("sem resultado conclusivo", await self.handle("sim"))

@@ -91,12 +91,6 @@ class StandaloneHedge(HedgeTools):
             except InvalidOperation:
                 pass
 
-        ndf = re.search(r"\b(?:(com|sem)\s+ndf|ndf\s*[:=]?\s*(sim|nao))\b", text)
-        if ndf:
-            data["ndf"] = (ndf[1] or ndf[2]) in {"com", "sim"}
-        elif expected == "ndf" and text in YES | NO:
-            data["ndf"] = text in YES
-
         if data.get("stage") == "confirm":
             aa = re.search(r"\b(?:(com|sem)\s+aa|(?:lancaa|aa)\s*(?:(?:para|como)\s+|[:=]\s*)?(sim|nao))\b", text)
             if aa:
@@ -119,7 +113,6 @@ class StandaloneHedge(HedgeTools):
                      "1 - Fix.Venda\n2 - Fix.Compra\n3 - Switch"),
             ("lotes", self.question_for("lotes")),
             ("valor", "Qual é o nível da operação?"),
-            ("ndf", "A operação precisa de NDF? Responda sim ou não."),
             ("mesfix", self.question_for("mesfix")),
             ("anofix", self.question_for("anofix")),
         )
@@ -152,12 +145,9 @@ class StandaloneHedge(HedgeTools):
         }[data["side"]].strip()
         if not code:
             return f"O código Z03 para {OPERATIONS[data['side']]} precisa ser configurado para enviar esta operação."
-        if data["ndf"]:
-            return "O envio com NDF depende da definição desse campo na Z03. Revise os dados ou aguarde a configuração."
-
         movement = {
-            "tipo": "C", "operac": code, "mesfix": data["mesfix"], "anofix": data["anofix"],
-            "lotes": data["lotes"], "valor": float(data["valor"]), "corret": data["corret"],
+            "tipo": "C", "mesfix": data["mesfix"], "anofix": data["anofix"],
+            "lotes": data["lotes"], "valor": float(data["valor"]), "operac": code,
             "account": data["corret"], "lancaa": data.get("lancaa", "Nao"),
         }
         sending = {**data, "stage": "sending"}
@@ -222,15 +212,16 @@ class StandaloneHedge(HedgeTools):
             return "O Hedge mudou enquanto a mensagem era processada. Confira a última resposta."
         if question:
             return question
-        ndf = "Sim" if data["ndf"] else "Não"
         return (
-            "Resumo do Hedge sem contrato\n"
-            f"• Corretora: {data['corretDescricao']}\n"
-            f"• Operação: {OPERATIONS[data['side']]}\n"
-            f"• Lotes: {data['lotes']}\n"
-            f"• Nível: {data['valor'].replace('.', ',')}\n"
-            f"• NDF: {ndf}\n"
-            f"• Lançamento AA: {'Sim' if data['lancaa'] == 'Sim' else 'Não'}\n"
-            f"• Vencimento: {data['mesfix']}/{data['anofix']}\n\n"
-            "Confirma o envio? Responda sim, não ou informe uma correção, como AA para Sim."
+            "Resumo do Hedge:\n\n"
+            "Lançamento sem contrato:\n"
+            f"- Mes Fix: {data['mesfix']}\n"
+            f"- Ano Fix: {data['anofix']}\n"
+            f"- Lotes: {data['lotes']}\n"
+            f"- Nível: {data['valor'].replace('.', ',')}\n"
+            f"- Corretora: {data['corretDescricao']}\n"
+            f"- Operação: {OPERATIONS[data['side']]}\n"
+            f"- Lanc. AA: {'Sim' if data['lancaa'] == 'Sim' else 'Não'}\n"
+            "-----------------------------------------\n"
+            "Confirma o envio deste movimento? Responda sim, não ou informe uma correção, como AA para Sim."
         )
