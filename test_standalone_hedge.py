@@ -74,6 +74,15 @@ class StandaloneHedgeTest(unittest.IsolatedAsyncioTestCase):
         movement = self.send.await_args.args[0]["movimentos"][0]
         self.assertEqual((movement["tipo"], movement["operac"]), ("C", "SW"))
 
+    async def test_fix_purchase_sends_fc_to_z03(self):
+        await self.handle("Lança Hedge de uma compra na NDF, nível 111,11, dezembro de 2026")
+        summary = await self.handle("compra")
+        self.assertIn("Operação: Fix.Compra", summary)
+        self.send.assert_not_called()
+        self.assertIn("registrado", await self.handle("sim"))
+        movement = self.send.await_args.args[0]["movimentos"][0]
+        self.assertEqual((movement["tipo"], movement["operac"]), ("C", "FC"))
+
     async def test_indeterminate_response_blocks_resend(self):
         await self.handle("Lança Hedge de duas vendas na BTG, nível 215, março de 2027")
         await self.handle("Fix.Venda")

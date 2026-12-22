@@ -8,7 +8,6 @@ import re
 from decimal import Decimal, InvalidOperation
 
 from app.agents.hedge_tools import HedgeTools
-from app.core.config import settings
 from app.core.fixacao_api_client import OperationNotSent, OperationRejected, fixacao_api_client
 
 
@@ -158,11 +157,9 @@ class StandaloneHedge(HedgeTools):
     async def send_confirmed(self, data):
         code = {
             "venda": "FV",
-            "compra": getattr(settings, "cmx_standalone_hedge_buy_code", ""),
+            "compra": "FC",
             "switch": "SW",
-        }[data["operation"]].strip()
-        if not code:
-            return f"O código Z03 para {OPERATIONS[data['operation']]} precisa ser configurado para enviar esta operação."
+        }[data["operation"]]
         movement = {
             "tipo": SIDE_CODES[data["side"]], "mesfix": data["mesfix"], "anofix": data["anofix"],
             "lotes": data["lotes"], "valor": float(data["valor"]), "operac": code,

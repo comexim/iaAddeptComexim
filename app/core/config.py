@@ -90,7 +90,6 @@ class Settings(BaseSettings):
     cmx_token_path: str = "/rest/cmx/api/oauth2/v1/token"
     cmx_fixacao_path: str = "/rest/cmx/api/v1/postZ24"
     cmx_hedge_path: str = "/rest/cmx/api/v1/postZ03"
-    cmx_standalone_hedge_buy_code: str = ""
     cmx_f3_path: str = "/rest/cmx/api/wsgetF3/v1/consulta"
     cmx_username: str = ""
     cmx_password: str = ""
