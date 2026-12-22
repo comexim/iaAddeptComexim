@@ -159,7 +159,7 @@ class StandaloneHedge(HedgeTools):
         code = {
             "venda": "FV",
             "compra": getattr(settings, "cmx_standalone_hedge_buy_code", ""),
-            "switch": getattr(settings, "cmx_standalone_hedge_switch_code", ""),
+            "switch": "SW",
         }[data["operation"]].strip()
         if not code:
             return f"O código Z03 para {OPERATIONS[data['operation']]} precisa ser configurado para enviar esta operação."

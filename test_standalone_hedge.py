@@ -64,18 +64,15 @@ class StandaloneHedgeTest(unittest.IsolatedAsyncioTestCase):
         ))
         self.flow.transition.assert_not_called()
 
-    async def test_operation_number_and_confirmation_with_configured_code(self):
+    async def test_operation_number_and_confirmation_send_switch_code(self):
         question = await self.handle("Lança Hedge de 2 compras na BTG, nível 215, março de 2027")
         self.assertIn("1 - Fix.Venda\n2 - Fix.Compra\n3 - Switch", question)
         summary = await self.handle("3")
         self.assertIn("Tipo: Compra", summary)
         self.assertIn("Operação: Switch", summary)
-        with patch("app.agents.standalone_hedge.settings") as api_settings:
-            api_settings.cmx_standalone_hedge_buy_code = ""
-            api_settings.cmx_standalone_hedge_switch_code = "COD_TESTE"
-            self.assertIn("registrado", await self.handle("sim"))
+        self.assertIn("registrado", await self.handle("sim"))
         movement = self.send.await_args.args[0]["movimentos"][0]
-        self.assertEqual((movement["tipo"], movement["operac"]), ("C", "COD_TESTE"))
+        self.assertEqual((movement["tipo"], movement["operac"]), ("C", "SW"))
 
     async def test_indeterminate_response_blocks_resend(self):
         await self.handle("Lança Hedge de duas vendas na BTG, nível 215, março de 2027")
